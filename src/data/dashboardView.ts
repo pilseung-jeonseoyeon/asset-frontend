@@ -7,7 +7,7 @@
 // - "7월 이후는 예정 구간" 같은 미래 구간 표기: 서버가 예측값을 주지 않는다.
 // 추이 차트의 y축 눈금 라벨(13억/11억/9억)은 buildTrendYAxisTicks가 formatKoreanUnits로 계산한다.
 
-import { formatNumber, formatKoreanUnits } from '../utils/format'
+import { formatNumber, formatKoreanUnits, formatSharePercent } from '../utils/format'
 import { assetClassMetaOf } from './assetsView'
 import type {
   AllocationResponse,
@@ -41,13 +41,18 @@ export interface DashboardHeroView {
   /** 올해 1월 1일 대비. 음수 가능. 기준 스냅샷이 없으면 null — 배지를 그리지 말 것. */
   yearChangeKrw: number | null
   yearChangeText: string | null
+  /**
+   * '이번 달 등록 1,000,000원 제외' — 이번 정산월에 새로 등록한 계좌의 등록액. 서버가 monthChangeKrw 에서 이미 뺐고
+   * (000026) 처음 등록한 돈이 '늘어난 돈'으로 보이지 않게 따로 적는다. 없으면 null.
+   */
+  monthNewAccountsText: string | null
+  /** '올해 등록 ○원 포함' — 연초 대비(yearChangeKrw)에 들어 있는 올해 새로 등록한 계좌의 등록액. 없으면 null. */
+  yearNewAccountsText: string | null
   /** 계좌 자체가 없는 진짜 신규 사용자 — 0원을 "자산 0원"으로 단정하지 말고 빈 상태로 안내할 것. */
   isEmpty: boolean
   /**
-   * summary(스냅샷 기반)에 이력이 있는지 여부. false면 `totalAssetKrw`는 allocation 실시간 합계로
-   * 보완한 값이라 `monthChangeKrw`/`yearChangeKrw`는 계산 근거(전일/연초 스냅샷)가 없다 —
-   * 이 값이 false일 때는 증감 관련 UI(월 증감 배지, 올해 자산 추이)를 그리지 말 것
-   * (계좌 생성 첫날 스냅샷 부재).
+   * 총자산이 0원이 아닌가. false(0원 계좌뿐 — 막 가입한 사람 등)일 때는 증감 관련 UI(월 증감 배지, 올해 자산 추이)
+   * 대신 '이력이 쌓이면' 안내를 보인다. 마이너스 총자산은 true라 증감도 그대로 보인다.
    */
   hasSnapshotHistory: boolean
 }
@@ -59,37 +64,31 @@ function signedText(n: number): string {
 }
 
 /**
- * `summary.totalAssetKrw === 0`은 "계좌 없음"과 "스냅샷이 아직 없는 계좌 등록 첫날"을 구분하지
- * 못한다. 같은 화면의 `GET /dashboard/allocation`은 잔액을 실시간
- * 집계하므로, summary가 0이어도 allocation 합계가 양수면 계좌가 있다고 판정하고 총자산 표시값을
- * allocation 합계로 보완한다. summary가 양수면(정상 스냅샷 보유) 그대로 summary 값을 쓴다.
+ * 총자산은 서버 summary 값을 그대로 쓴다 — summary 는 실시간 계산이라(000026) 마이너스 총자산도 그대로 보인다
+ * (2026-10-31 사용자 결정. 스냅샷 시절엔 0 이하를 '이력 없음'으로 보고 도넛 합계로 바꿔 마이너스가 '0원'이 됐다).
+ * 빈 상태(isEmpty)는 금액이 아니라 서버 `hasAccounts`로 가른다 — 잔액 0원 계좌만 있어도 "0원"을 보여준다.
  */
-export function buildDashboardHero(
-  summary: DashboardSummaryResponse,
-  allocationTotalKrw: number,
-): DashboardHeroView {
-  const hasSnapshotHistory = summary.totalAssetKrw > 0
-  const totalAssetKrw = hasSnapshotHistory ? summary.totalAssetKrw : allocationTotalKrw
+export function buildDashboardHero(summary: DashboardSummaryResponse): DashboardHeroView {
+  const totalAssetKrw = summary.totalAssetKrw
+  const hasSnapshotHistory = totalAssetKrw !== 0
+  // 연초 대비는 올해 새로 등록한 계좌도 늘어난 돈으로 센다(2026-10-31 사용자 결정 — "올해 자산 현황은 올해 등록했어도
+  // 보여줘"). 서버 yearChangeKrw 는 등록액을 뗀 값(000026)이라, 같은 응답의 등록액(yearNewAccountsKrw)을 되돌려 더한다
+  // = 지금 총자산 − 연초 총자산. 둘 다 서버가 준 원 단위 정수라 반올림 차이가 없다. '지난달보다'(month)는 그대로 등록액을 뗀다.
+  const yearChangeKrw = summary.yearChangeKrw === null ? null : summary.yearChangeKrw + (summary.yearNewAccountsKrw ?? 0)
 
   return {
     totalAssetKrw,
-    totalText: formatNumber(totalAssetKrw),
+    // 마이너스는 배지와 같은 '−'(U+2212)로 — 큰 숫자에서 붙임표 '-'는 너무 짧아 보인다
+    totalText: totalAssetKrw < 0 ? `−${formatNumber(-totalAssetKrw)}` : formatNumber(totalAssetKrw),
     monthChangeKrw: summary.monthChangeKrw,
     monthChangeText: summary.monthChangeKrw === null ? null : signedText(summary.monthChangeKrw),
-    yearChangeKrw: summary.yearChangeKrw,
-    yearChangeText: summary.yearChangeKrw === null ? null : signedText(summary.yearChangeKrw),
-    isEmpty: totalAssetKrw <= 0,
+    yearChangeKrw,
+    yearChangeText: yearChangeKrw === null ? null : signedText(yearChangeKrw),
+    monthNewAccountsText: summary.monthNewAccountsKrw ? `이번 달 등록 ${formatNumber(summary.monthNewAccountsKrw)}원 제외` : null,
+    yearNewAccountsText: summary.yearNewAccountsKrw ? `올해 등록 ${formatNumber(summary.yearNewAccountsKrw)}원 포함` : null,
+    isEmpty: !summary.hasAccounts,
     hasSnapshotHistory,
   }
-}
-
-/**
- * allocation 응답의 실시간 총자산 합계. summary가 0일 때 히어로 판정을 보완하는 데 쓴다.
- * `buildAllocationSegments`와 같은 기준(0/음수 항목 제외)으로 합산해야 히어로 총자산과 도넛 합계가
- * 어긋나지 않는다 — 스펙상 음수가 실제 오는지는 미확정이지만 방어적으로 통일한다.
- */
-export function sumAllocationKrw(allocation: AllocationResponse[]): number {
-  return allocation.filter((a) => a.totalValueKrw > 0).reduce((sum, a) => sum + a.totalValueKrw, 0)
 }
 
 // ---------- 총자산 추이 스파크라인 ----------
@@ -187,6 +186,8 @@ export function buildTrendYAxisTicks(points: TrendPointResponse[]): [string, str
 export interface DonutLegendItem {
   label: string
   percent: number
+  /** 범례·캡션용 — 0%로 반올림돼도 금액이 있으면 '1% 미만'(formatSharePercent). 도넛 조각 길이는 percent를 쓴다. */
+  percentText: string
   color: string
   showLegend: boolean
 }
@@ -235,6 +236,7 @@ export function buildAllocationSegments(allocation: AllocationResponse[]): Donut
     // 나머지는 그대로 그린다.
     label: assetClassMetaOf(a.assetClass).label,
     percent: percents[i],
+    percentText: formatSharePercent(percents[i], a.totalValueKrw),
     color: RAMP[Math.min(i, RAMP.length - 1)],
     showLegend: sorted.length < 6 || i < sorted.length - 1,
   }))
@@ -249,7 +251,7 @@ export function pickTopAllocation(segments: DonutLegendItem[]): DonutLegendItem 
 
 /**
  * 보관처 목록이 비었을 때 쓰는 안내 문구. 대시보드 카드와 InstitutionsModal(전체 보기)이 같은
- * 상황(보유 자산 0)을 가리키므로 문구를 하나로 공유한다.
+ * 상황(계좌 없음)을 가리키므로 문구를 하나로 공유한다.
  */
 export const DASHBOARD_INSTITUTIONS_EMPTY_TEXT = '계좌를 추가하면 보관처별 자산을 볼 수 있어요.'
 
@@ -261,6 +263,8 @@ export interface DashboardInstitutionView {
   name: string
   amount: number
   amountText: string
+  /** '우리집'에서만 — 이 기관에 공유 계좌를 둔 사람 이름('민지 · 지훈'). '개인'은 null(시안 v16 hasOwner) */
+  owner: string | null
 }
 
 /**
@@ -270,15 +274,17 @@ export interface DashboardInstitutionView {
  * 이 함수를 재사용한다(limit만 다르고 나머지 규칙은 동일).
  * 아이콘 키는 이 응답에 없어 `GET /institutions`와 institutionId로 조인한다 — 조인에 실패하면
  * 빈 문자열로 두고 BankIcon의 기본 아이콘 폴백에 맡긴다(가짜 값 금지).
- * 보유액이 0 이하인 그룹은 제외한다 — 서버가 0원 그룹을 내려줘도 "자산이 있는 곳"만 보여준다.
+ * 잔액 0원 계좌만 있는 그룹도 남긴다 — 계좌를 추가했는데 보관처에 안 보이면 등록이 안 된 것처럼 보인다
+ * (2026-10-30 사용자 요청). 서버는 계좌가 있는 기관만 그룹으로 내려주므로 빈 그룹은 오지 않는다.
  */
 export function buildDashboardInstitutions(
   groups: AssetInstitutionGroup[],
   institutions: InstitutionResponse[],
   limit = 4,
+  /** '우리집'이면 계좌 주인 id → 이름. 주면 기관마다 소유자 이름을 붙인다 */
+  ownerNameOf?: (ownerId: string) => string,
 ): DashboardInstitutionView[] {
   return [...groups]
-    .filter((g) => g.totalValueKrw > 0)
     .sort((a, b) => b.totalValueKrw - a.totalValueKrw)
     .slice(0, limit)
     .map((g) => {
@@ -292,6 +298,7 @@ export function buildDashboardInstitutions(
         name: g.institutionName ?? '미지정',
         amount: g.totalValueKrw,
         amountText: formatNumber(g.totalValueKrw),
+        owner: ownerNameOf ? [...new Set(g.accounts.map((a) => ownerNameOf(a.ownerId)))].join(' · ') : null,
       }
     })
 }
@@ -341,7 +348,7 @@ export function goalDDay(targetDate: string | null, today: Date = new Date()): n
  * null일 수 있으므로 각자 따로 분기한다(과거처럼 한쪽 값으로 둘 다 판정하지 않는다).
  * 목표 미설정(targetDate === null)이면 빈 배열 — 화면에서 등록 유도 UI를 띄울 것.
  */
-export function buildAssetGoals(goal: GoalResponse, today: Date = new Date()): AssetGoalView[] {
+export function buildAssetGoals(goal: GoalResponse, today: Date = new Date(), shared = false): AssetGoalView[] {
   if (goal.targetDate === null) return []
 
   const dDay = goalDDay(goal.targetDate, today)
@@ -359,7 +366,7 @@ export function buildAssetGoals(goal: GoalResponse, today: Date = new Date()): A
   return [
     {
       id: 'annual',
-      name: '연간 · 총자산',
+      name: shared ? '연간 · 공유 자산' : '연간 · 총자산',
       color: 'var(--accent)',
       percent: goal.annual.progressPercent,
       barPercent: annualHasData ? Math.max(0, Math.min(100, goal.annual.progressPercent as number)) : 0,
@@ -384,7 +391,7 @@ export function buildAssetGoals(goal: GoalResponse, today: Date = new Date()): A
     },
     {
       id: 'monthly',
-      name: '월간 · 필요 저축',
+      name: shared ? '월간 · 공동 저축' : '월간 · 필요 저축',
       color: 'var(--accent)',
       percent: goal.monthly.progressPercent,
       barPercent: monthlyHasData ? Math.max(0, Math.min(100, goal.monthly.progressPercent as number)) : 0,

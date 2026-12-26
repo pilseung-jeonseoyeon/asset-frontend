@@ -1,5 +1,7 @@
+import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../api'
+import { ensureFxRatesOnce } from '../priceRefresh'
 import { queryKeys } from '../queryKeys'
 import type { Market } from '../common.type'
 import {
@@ -9,9 +11,8 @@ import {
   getStocks,
   getStockSectors,
   postStock,
-  putStock,
 } from './stock.service'
-import type { CreateStockRequest, UpdateStockRequest } from './stock.type'
+import type { CreateStockRequest } from './stock.type'
 
 interface QueryOptions {
   enabled?: boolean
@@ -25,10 +26,28 @@ export function isExchangeRateMissing(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'FX_RATE_NOT_FOUND'
 }
 
-export function useGetStocks(keyword: string, options?: QueryOptions) {
+/**
+ * 환율이 한 번도 수집되지 않은 새 환경(FX_RATE_NOT_FOUND)이면 세션당 1회 환율 수집을 요청하고 다시 읽는다 —
+ * 스프링의 "DB에 없으면 라이브 조회" 폴백과 같은 효과. 실패하면 조용히 미준비 상태로 남긴다.
+ */
+export function useFxRateFallback(error: unknown, refetch: () => unknown): void {
+  const missing = isExchangeRateMissing(error)
+  useEffect(() => {
+    if (!missing) return
+    let cancelled = false
+    void ensureFxRatesOnce().then((collected) => {
+      if (collected && !cancelled) refetch()
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [missing, refetch])
+}
+
+export function useGetStocks(keyword: string, options?: QueryOptions & { markets?: readonly Market[] }) {
   const query = useQuery({
-    queryKey: queryKeys.stock.search(keyword),
-    queryFn: () => getStocks(keyword || undefined),
+    queryKey: queryKeys.stock.search(keyword, options?.markets),
+    queryFn: () => getStocks(keyword || undefined, options?.markets),
     enabled: options?.enabled,
   })
   return { ...query, stocks: query.data ?? [] }
@@ -54,6 +73,7 @@ export function useGetHoldings(market?: Market, options?: QueryOptions & { accou
     queryFn: () => getHoldings(market, accountId),
     enabled: options?.enabled,
   })
+  useFxRateFallback(query.error, query.refetch)
   return {
     ...query,
     holdings: query.data ?? [],
@@ -67,6 +87,7 @@ export function useGetHoldingGroups(by: 'sector' | 'market', options?: QueryOpti
     queryFn: () => getHoldingGroups(by),
     enabled: options?.enabled,
   })
+  useFxRateFallback(query.error, query.refetch)
   return {
     ...query,
     groups: query.data ?? [],
@@ -98,14 +119,3 @@ export function usePostStock() {
   })
 }
 
-/** 종목명·섹터 수정. 보유 종목·그룹 수익률(stock)과 매매 내역의 종목명(trade)이 함께 바뀐다. */
-export function usePutStock() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({ id, body }: { id: number; body: UpdateStockRequest }) => putStock(id, body),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.stock.all() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.trade.all() })
-    },
-  })
-}

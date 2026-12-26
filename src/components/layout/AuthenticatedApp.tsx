@@ -29,15 +29,13 @@ import { Ledger } from '../../screens/Ledger/Ledger'
 import { LedgerEntryModal } from '../../screens/Ledger/modals/LedgerEntryModal'
 import { FixedExpenseModal } from '../../screens/Ledger/modals/FixedExpenseModal'
 import { Settings } from '../../screens/Settings/Settings'
-import { GeneralModal } from '../../screens/Settings/modals/GeneralModal'
+import { SystemSettingsModal } from '../../screens/Settings/modals/SystemSettingsModal'
 import { DataModal } from '../../screens/Settings/modals/DataModal'
-import { CustomModal } from '../../screens/Settings/modals/CustomModal'
 import { CategorySettingsModal } from '../../screens/Settings/modals/CategorySettingsModal'
 import { Assets } from '../../screens/Assets/Assets'
 import { QuickStockModal } from '../../screens/Assets/modals/QuickStockModal'
 import { ExchangeAddModal } from '../../screens/Assets/modals/ExchangeAddModal'
 import { TradeEditModal } from '../../screens/Stocks/modals/TradeEditModal'
-import { StockEditModal } from '../../screens/Stocks/modals/StockEditModal'
 import { AddHoldingsModal } from '../../screens/Stocks/modals/AddHoldingsModal'
 import { ExchangeHistoryModal } from '../../screens/Stocks/modals/ExchangeHistoryModal'
 import { AddAccountModal } from '../../screens/Assets/modals/AddAccountModal'
@@ -48,11 +46,11 @@ import { AddGoalModal } from '../../screens/Assets/modals/AddGoalModal'
 import { InstitutionsModal } from '../../screens/Assets/modals/InstitutionsModal'
 import { ReportOverlay } from '../../screens/Assets/modals/ReportOverlay'
 import { AccountDetailModal } from '../../screens/Assets/modals/AccountDetailModal'
-import { ShareMembersModal } from '../../screens/Assets/modals/ShareMembersModal'
-import { SharedAccountDetailModal } from '../../screens/Assets/modals/SharedAccountDetailModal'
-import { FamilyShareModal } from '../../screens/Settings/modals/FamilyShareModal'
-import { ShareInviteConfirmModal } from './modals/ShareInviteConfirmModal'
+import { PartnerAccountDetailModal } from '../../screens/Assets/modals/PartnerAccountDetailModal'
+import { ShareFlowModal } from '../../screens/Settings/modals/share/ShareFlowModal'
 import { CategoryDetailModal } from '../../screens/Ledger/modals/CategoryDetailModal'
+import { SalarySplitModal } from '../../screens/Ledger/modals/SalarySplitModal'
+import { closeSalarySplitUpdater } from '../../state/selectors/salarySplit'
 
 const SCREEN_COMPONENTS: Record<Screen, ComponentType> = {
   dashboard: Dashboard,
@@ -66,7 +64,7 @@ export function AuthenticatedApp() {
   const { state, setState } = useAppState()
   const isMobile = useIsMobile()
   // 이 컴포넌트는 AppShell 게이팅상 인증된 상태에서만 마운트되므로(기존 401 회피 규칙 유지),
-  // 서버 사용자 설정의 theme을 AppState로 미러링해도 안전하다. 부수 효과로 CustomModal 등에서
+  // 서버 사용자 설정의 theme을 AppState로 미러링해도 안전하다. 부수 효과로 시스템 관리 창 등에서
   // 서버 설정이 필요한 다른 행(월 시작일 등)도 이 시점에 미리 페치되어 잠깐의 기본값 깜빡임이 준다.
   useSyncUserTheme()
 
@@ -150,14 +148,11 @@ export function AuthenticatedApp() {
       <ModalErrorBoundary onReset={closeOpenModal} zIndex={80} title="고정 지출 · 구독 추가">
         <FixedExpenseModal />
       </ModalErrorBoundary>
-      <ModalErrorBoundary onReset={closeOpenModal} zIndex={80} title="일반 및 디스플레이">
-        <GeneralModal />
+      <ModalErrorBoundary onReset={closeOpenModal} zIndex={80} title="시스템 관리">
+        <SystemSettingsModal />
       </ModalErrorBoundary>
       <ModalErrorBoundary onReset={closeOpenModal} zIndex={80} title="데이터 관리 및 백업">
         <DataModal />
-      </ModalErrorBoundary>
-      <ModalErrorBoundary onReset={closeOpenModal} zIndex={80} title="자산 · 가계부 맞춤 설정">
-        <CustomModal />
       </ModalErrorBoundary>
       <ModalErrorBoundary onReset={closeOpenModal} zIndex={80} title="카테고리 설정">
         <CategorySettingsModal />
@@ -173,7 +168,6 @@ export function AuthenticatedApp() {
       </ModalErrorBoundary>
       <ModalErrorBoundary onReset={closeOpenModal} zIndex={80} title="매매 내역 수정">
         <TradeEditModal />
-        <StockEditModal />
       </ModalErrorBoundary>
       <ModalErrorBoundary onReset={closeOpenModal} zIndex={80} title="환전 내역">
         <ExchangeHistoryModal />
@@ -205,19 +199,17 @@ export function AuthenticatedApp() {
       <ModalErrorBoundary onReset={closeOpenModal} zIndex={80} title="카테고리 상세">
         <CategoryDetailModal />
       </ModalErrorBoundary>
-      {/* 계좌 공유(가족·커플 함께 보기). 네 모달 모두 openModal이 아니라 전용 필드로 열린다 —
-          설정의 가족·커플 공유만 openModal('familyShare')이다. */}
-      <ModalErrorBoundary onReset={closeOpenModal} zIndex={80} title="가족 · 커플 공유">
-        <FamilyShareModal />
+      {/* 월급 나누기 — 닫으면 적던 값을 버리므로 오류로 닫힐 때도 같은 초기화(closeSalarySplitUpdater)를 쓴다 */}
+      <ModalErrorBoundary onReset={() => setState(closeSalarySplitUpdater)} zIndex={80} title="한번에 이체하기">
+        <SalarySplitModal />
       </ModalErrorBoundary>
-      <ModalErrorBoundary onReset={resetModalState({ shareMembersAccountId: null, shareMembersReturnTo: null })} zIndex={90} title="함께 보는 사람">
-        <ShareMembersModal />
+      {/* 가족·커플 공유(v17). 설정 › 가족 · 커플 공유는 openModal('familyShare') 하나에서 단계(shareFlowStep)를 바꾼다.
+          상대 계좌 상세는 '우리집' 자산 화면에서 연다(partnerAccountDetailId). */}
+      <ModalErrorBoundary onReset={resetModalState({ openModal: null, shareFlowStep: 'home' })} zIndex={80} title="가족 · 커플 공유">
+        <ShareFlowModal />
       </ModalErrorBoundary>
-      <ModalErrorBoundary onReset={resetModalState({ sharedAccountDetailId: null })} zIndex={90} title="함께 보는 계좌">
-        <SharedAccountDetailModal />
-      </ModalErrorBoundary>
-      <ModalErrorBoundary onReset={resetModalState({ shareInviteConfirmId: null })} zIndex={90} title="초대 확인">
-        <ShareInviteConfirmModal />
+      <ModalErrorBoundary onReset={resetModalState({ partnerAccountDetailId: null })} zIndex={90} title="함께 보는 계좌">
+        <PartnerAccountDetailModal />
       </ModalErrorBoundary>
     </>
   )

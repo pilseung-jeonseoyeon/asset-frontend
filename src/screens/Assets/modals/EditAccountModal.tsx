@@ -27,6 +27,10 @@
 // 해석되어, 다시 채우기 전에 저장을 누르면 잔액이 실수로 0원 정정된다. 안전 정수 범위를 벗어나는
 // 값도 같은 자리에서 막는다.
 //
+// **마이너스 잔액은 그대로 둔다**(2026-10-31 사용자 결정 — 지출·이체·환전처럼 정정도 마이너스를 받는다, 000032).
+// 칸에 보이는 글자(balanceKrwText)를 들고 있다가 맨 앞 '-'를 부호로 읽어 숫자로 꺼낸다 — 숫자만 남기면
+// '-50,000'에서 한 글자만 고쳐도 부호가 사라져 양수로 정정됐다. 달러 칸도 같다.
+//
 // **GET /accounts/{id}만 응답이 한 겹 감싸져 있다**(AccountDetailResponse) — accountQuery.data는
 // 계좌 자체가 아니라 { account, holdingValueKrw, totalValueKrw }다. 이 모달은 계좌 정보만 다루므로
 // .account만 꺼내 쓴다(보유 종목 평가액은 계좌 상세 모달이 쓴다).
@@ -42,7 +46,7 @@
 // 포함하지 않으므로 '평가액'이라고 부르지 않는다**(그 값은 계좌 상세 모달의 총 평가액이다).
 // 환차익/환차손은 서버 응답에 없으므로 그리지 않는다.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { DatePicker } from '../../../components/primitives/DatePicker/DatePicker'
 import { useDatePicker } from '../../../state/selectors/datePicker'
 import { isoDateToDisplay, isoDateToViewingMonth, pickedToISODate, toISODate } from '../../../utils/date'
@@ -69,7 +73,9 @@ import {
   hasUsdBalance,
 } from '../../../data/assetsView'
 import { ApiError } from '@/services/api'
-import { useDeleteAccount, useGetAccount, usePatchAccount, usePatchAccountBalance } from '@/services/account'
+import { useDeleteAccount, useGetAccount, useGetAccounts, usePatchAccount, usePatchAccountBalance } from '@/services/account'
+import { isAccountNameTaken } from '../../../data/accountView'
+import { errorMessageOf } from '@/services/errorMessages'
 import type { UpdateAccountRequest } from '@/services/account'
 
 function chipStyle(active: boolean): CSSProperties {
@@ -84,6 +90,21 @@ function chipStyle(active: boolean): CSSProperties {
 
 const LABEL_STYLE: CSSProperties = { fontSize: 12.5, fontWeight: 600, color: 'var(--text-mid)', marginBottom: 8 }
 const FIELD_BORDER_STYLE: CSSProperties = { border: '0.5px solid var(--border)', borderRadius: 10, padding: '13px 16px' }
+// 서버 ACCOUNT_NAME_DUPLICATE 와 같은 문구 — 적는 중에 먼저 보여준다.
+const NAME_TAKEN_MESSAGE = errorMessageOf('ACCOUNT_NAME_DUPLICATE')
+
+/** 맨 앞의 '-'(또는 '−')만 부호로 읽는다 — 마이너스 잔액을 그대로 고칠 수 있게(파일 상단 주석). */
+function hasLeadingMinus(text: string): boolean {
+  return /^\s*[-−]/.test(text)
+}
+
+/** 원화 잔액 칸의 글자 → 숫자. 숫자가 아직 없으면('' · '-'만) null — 비워 둔 칸과 같다. */
+function parseSignedKrwText(text: string): number | null {
+  const digits = text.replace(/[^0-9]/g, '')
+  if (!digits) return null
+  const n = Number(digits)
+  return hasLeadingMinus(text) && n !== 0 ? -n : n
+}
 
 export function EditAccountModal() {
   const { state, setState } = useAppState()
@@ -95,23 +116,40 @@ export function EditAccountModal() {
   const fieldRowStyle: CSSProperties = { display: 'flex', gap: 14, flexDirection: isMobile ? 'column' : 'row' }
 
   const accountQuery = useGetAccount(isOpen ? accountId : null)
+  // 같은 이름 검사용(사용 중인 내 계좌 목록 — 자산 화면이 받아 둔 캐시)
+  const accountsQuery = useGetAccounts({}, { enabled: isOpen })
   const patchAccount = usePatchAccount()
   const patchAccountBalance = usePatchAccountBalance()
   const deleteAccount = useDeleteAccount()
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
+  // 해지 확인 상자는 모달 맨 아래에 펼쳐져, 데스크톱 90vh 패널에서는 '해지할게요'·'취소'가 화면 밖으로 잘렸다
+  // (눌러도 반응이 없는 것처럼 보임). 펼치는 순간 상자가 보이도록 스크롤하고, 포커스는 '취소'에 둔다 —
+  // 파괴적인 '해지할게요'에 두면 Enter 한 번에 해지된다. preventScroll: smooth 스크롤과 겹쳐 두 번 튀지 않게.
+  const closeConfirmRef = useRef<HTMLDivElement>(null)
+  const closeCancelRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!closeConfirmOpen) return
+    closeConfirmRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    closeCancelRef.current?.focus({ preventScroll: true })
+  }, [closeConfirmOpen])
   // 이름 필드도 AddAccountModal의 nameInvalid와 같은 패턴으로 검증한다 — 이름을 비운 채
   // 저장을 누르면 handleSave가 조용히 return해 아무 반응이 없었다.
   const [nameInvalid, setNameInvalid] = useState(false)
   // 잔액은 accountForm이 아니라 별도 로컬 상태로 둔다 — PATCH /accounts/{id}가 아니라 전용 잔액 정정
   // API(PATCH /accounts/{id}/balance)로 나가는 별개의 요청이라 accountForm의 필드가 아니다.
   // number | null인 이유는 파일 상단 주석 참고 — null은 "칸을 비워둔 채", 0은 "실제로 0을 입력함".
-  const [balanceKrwInput, setBalanceKrwInput] = useState<number | null>(null)
+  // 칸의 글자('-50,000' · '-' · '')를 들고 숫자는 거기서 꺼낸다 — 마이너스 부호를 지키려고(파일 상단 주석).
+  const [balanceKrwText, setBalanceKrwText] = useState('')
+  const balanceKrwInput = parseSignedKrwText(balanceKrwText)
   // 칸을 비워둔 채 저장을 시도했을 때만 보여준다(타이핑 중간에는 아직 에러가 아니다) — nameInvalid와
   // 같은 톤. 오버플로는 반대로 값이 채워져 있는 채로 너무 크다는 뜻이라 즉시(타이핑 중에도) 알려준다.
   const [balanceEmptyError, setBalanceEmptyError] = useState(false)
 
   // 상세 응답은 { account, ... } 한 겹 안에 들어 있다(파일 상단 주석) — 이 모달은 계좌 정보만 쓴다.
   const account = accountQuery.data?.account
+  // 이름을 바꿀 때만 검사한다 — 이 규칙(000029) 전부터 이름이 겹쳐 있던 계좌도 이름을 그대로 두면 잔액·기관은 고칠 수 있다(서버도 같음).
+  const nameTaken =
+    account !== undefined && form.name.trim() !== account.name.trim() && isAccountNameTaken(accountsQuery.data, form.name, account.id)
   // 표시할 자산군은 서버가 내려준 계좌 유형에서 역산한다(이제 1:1이라 접히는 세부 타입이 없다).
   const selectedAssetClass = assetClassOfAccountType(form.type)
   const assetClassMeta = assetClassMetaOf(selectedAssetClass)
@@ -189,7 +227,7 @@ export function EditAccountModal() {
     // 바꾸지 않는 한 handleSave가 이 API를 호출하지 않는다(아래 handleSave의 hasBalanceChange 참고).
     // 원화 칸은 합계(balanceKrw)가 아니라 원화 줄(예수금) 기준이다 — 달러 줄이 있는 계좌에서 합계로
     // 채우면 저장 때 달러 환산분까지 원화로 정정해 버린다.
-    setBalanceKrwInput(accountBalanceOf(account, 'KRW')?.amount ?? 0)
+    setBalanceKrwText(formatNumber(accountBalanceOf(account, 'KRW')?.amount ?? 0))
     // 편집 대상이 바뀌었으니 이전 계좌의 해지 확인 상태와 실패 메시지를 물려주지 않는다.
     setCloseConfirmOpen(false)
     setNameInvalid(false)
@@ -261,7 +299,8 @@ export function EditAccountModal() {
   const openedAtValue = pickedDate('editAccountOpened') ?? form.openedAt
   const maturityValue = pickedDate('editAccountMaturity') ?? form.maturityDate
   const todayIso = toISODate(new Date())
-  const usdValue = usdInput === '' ? null : Number(usdInput)
+  // 숫자가 하나도 없으면('' · '-' · '.') 비워 둔 칸으로 본다
+  const usdValue = /\d/.test(usdInput) ? Number(usdInput) : null
   const usdChanged = canEditUsd && usdValue !== null && usdCash !== null && Math.round(usdValue * 100) !== Math.round(usdCash * 100)
   const usdDiff = usdChanged && usdValue !== null && usdCash !== null ? (Math.round(usdValue * 100) - Math.round(usdCash * 100)) / 100 : 0
 
@@ -270,7 +309,7 @@ export function EditAccountModal() {
 
     const missingName = !form.name.trim()
     setNameInvalid(missingName)
-    if (missingName) return
+    if (missingName || nameTaken) return // 이름 칸 아래 안내가 이미 떠 있다
 
     // 잔액 칸을 비워 둔 채 저장하면 0원 정정이 되지 않게 막는다(파일 상단 주석).
     if (balanceKrwInput === null) {
@@ -386,8 +425,12 @@ export function EditAccountModal() {
                 if (nameInvalid) setNameInvalid(false)
               }}
               style={{ width: '100%', ...FIELD_BORDER_STYLE, fontSize: 13.5, fontWeight: 700, fontFamily: 'inherit', outline: 'none', color: 'var(--text-strong)', boxSizing: 'border-box' }}
+              aria-invalid={nameInvalid || nameTaken}
             />
             {nameInvalid && <div style={{ fontSize: 11.5, color: 'var(--down)', marginTop: 6 }}>계좌 이름을 입력해주세요</div>}
+            {!nameInvalid && nameTaken && (
+              <div role="alert" style={{ fontSize: 11.5, color: 'var(--down)', marginTop: 6 }}>{NAME_TAKEN_MESSAGE}</div>
+            )}
           </div>
           <div style={fieldRowStyle}>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -412,16 +455,17 @@ export function EditAccountModal() {
                 <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-weak)' }}>₩</span>
                 <input
                   type="text" inputMode="numeric" placeholder="0"
-                  value={balanceKrwInput === null ? '' : formatNumber(balanceKrwInput)}
+                  value={balanceKrwText}
                   onChange={(e) => {
-                    // 빈 문자열은 0이 아니라 "아직 값을 안 씀"으로 남긴다 — 파일 상단 주석 참고.
-                    const digits = e.target.value.replace(/[^0-9]/g, '')
+                    // 빈 문자열은 0이 아니라 "아직 값을 안 씀"으로 남긴다 — 파일 상단 주석 참고. 맨 앞 '-'는 부호로 지킨다.
+                    const raw = e.target.value
+                    const digits = raw.replace(/[^0-9]/g, '')
                     if (digits && Number(digits) > MAX_KRW_AMOUNT) {
                       setIsBalanceOverflow(true)
                       return
                     }
                     setIsBalanceOverflow(false)
-                    setBalanceKrwInput(digits ? Number(digits) : null)
+                    setBalanceKrwText(`${hasLeadingMinus(raw) ? '-' : ''}${digits ? formatNumber(Number(digits)) : ''}`)
                     if (balanceEmptyError) setBalanceEmptyError(false)
                     clearSaveErrors()
                   }}
@@ -462,7 +506,7 @@ export function EditAccountModal() {
                         return
                       }
                       setUsdOverflow(false)
-                      setUsdInput(next)
+                      setUsdInput(`${hasLeadingMinus(e.target.value) ? '-' : ''}${next}`)
                       if (balanceEmptyError) setBalanceEmptyError(false)
                       clearSaveErrors()
                     }}
@@ -481,7 +525,7 @@ export function EditAccountModal() {
               )}
               {usdOverflow ? (
                 <div style={{ fontSize: 11.5, color: 'var(--down)', marginTop: 6 }}>{MAX_USD_AMOUNT_MESSAGE}</div>
-              ) : balanceEmptyError && canEditUsd && usdInput === '' ? (
+              ) : balanceEmptyError && canEditUsd && usdValue === null ? (
                 <div style={{ fontSize: 11.5, color: 'var(--down)', marginTop: 6 }}>달러 예수금을 입력해주세요 — 없으면 0을 적어주세요</div>
               ) : usdChanged ? (
                 <div style={{ fontSize: 11.5, color: 'var(--text-mid)', fontWeight: 600, marginTop: 6 }}>
@@ -599,7 +643,8 @@ export function EditAccountModal() {
                 계좌 해지
               </button>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, background: 'var(--fill-subtle)', borderRadius: 10, padding: 14 }}>
+              // scrollMarginBottom: 패널의 아래 패딩(데스크톱 42 · 모바일 20)까지 보이게 — 없으면 상자가 패널 끝에 딱 붙어 멈춘다.
+              <div ref={closeConfirmRef} style={{ display: 'flex', flexDirection: 'column', gap: 10, background: 'var(--fill-subtle)', borderRadius: 10, padding: 14, scrollMarginBottom: isMobile ? 20 : 42 }}>
                 <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-strong)' }}>정말 해지할까요?</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-weak)', lineHeight: 1.6 }}>
                   해지한 계좌는 자산 구성 계산에서 제외돼요. 이 작업은 되돌릴 수 없어요.
@@ -620,6 +665,7 @@ export function EditAccountModal() {
                     {deleteAccount.isPending ? '해지 중…' : '해지할게요'}
                   </button>
                   <button
+                    ref={closeCancelRef}
                     onClick={() => setCloseConfirmOpen(false)}
                     className="qbtn"
                     style={{ flex: 1, padding: 11, borderRadius: 10, border: '0.5px solid var(--border)', background: 'var(--surface)', color: 'var(--text-mid)', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}

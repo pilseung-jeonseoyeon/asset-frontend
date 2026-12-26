@@ -5,7 +5,9 @@
 
 import type { DashboardLayout } from '../utils/dashboardLayout'
 import type { NotificationPrefs } from '../utils/notificationPrefs'
-import type { AccountType, AssetClass, YearMonth } from '@/services/common.type'
+import type { AccountType, AssetClass, ViewScope, YearMonth } from '@/services/common.type'
+import type { OwnerTag } from '@/services/transaction'
+import type { SalarySplitLineType } from '@/services/salarySplit'
 
 export type Screen = 'dashboard' | 'asset' | 'stock' | 'ledger' | 'settings'
 export type AssetTab = 'overview' | 'accounts' | 'goals'
@@ -14,7 +16,7 @@ export type LedgerPeriod = 'month' | 'year'
 export type LedgerRange = 'month' | 'week'
 export type StockGroupTab = 'sector' | 'country'
 /** 주식 화면 상단의 시장 탭. 표시 문구는 data/stocksView.ts의 STOCK_MARKET_TAB_LABELS. */
-export type StockMarketTab = 'all' | 'domestic' | 'foreign'
+export type StockMarketTab = 'all' | 'domestic' | 'foreign' | 'crypto'
 export type AccountModalView = 'main' | 'profile' | 'password'
 /** 계좌 추가 모달 안의 API 연동 서브뷰 단계. 'none'이면 일반 계좌 폼. */
 export type ConnectView = 'none' | 'provider' | 'form' | 'result'
@@ -80,6 +82,34 @@ export interface EntryDraft {
   datePickerViewingMonthEntry: unknown
 }
 
+/** 설정 › 가족 · 커플 공유의 단계(v17 시안). home 홈 · invite 초대 코드(초대하는 사람) · code 코드 입력 ·
+ *  accept 초대 확인(초대받은 사람) · linked 연결 완료 + 공유 화면 이름 · pick 공유할 계좌 선택 · done 공유 시작 완료 */
+export type ShareFlowStep = 'home' | 'invite' | 'code' | 'accept' | 'linked' | 'pick' | 'done'
+
+/** 월급 나누기 창의 받는 통장 한 줄. on=false면 이번 달만 건너뛴다(기억에는 남는다). */
+export interface SalarySplitRow {
+  accountId: number
+  type: SalarySplitLineType
+  /** 저축 소분류. 이체는 null. 저축인데 null이면 '소분류 고르기'로 보이고, 보낼 줄이면 보내기를 막는다 */
+  subcategoryId: number | null
+  /** 정수 원화 금액. 0이면 이번 달 건너뜀 */
+  amount: number
+  on: boolean
+}
+
+/** 월급 나누기를 보낸 뒤 완료 화면에 그릴 값 — 보낸 순간의 이름·잔액을 남겨, 무효화로 목록이 다시 와도 흔들리지 않게 한다. */
+export interface SalarySplitResult {
+  isoDate: string
+  /** 적은 월급. 월급을 끈 달은 null */
+  income: { amount: number; subcategoryName: string } | null
+  lines: { accountId: number; name: string; type: SalarySplitLineType; subcategoryName: string | null; amount: number; after: number | null }[]
+  /** 월급에서 남는 돈(월급을 적은 달만) */
+  remain: number | null
+  sourceName: string
+  /** 보낸 뒤 월급통장 원화 잔액 */
+  sourceAfter: number | null
+}
+
 export interface AppState {
   // navigation
   assetTab: AssetTab
@@ -95,19 +125,20 @@ export interface AppState {
   /** 계좌 상세 모달 대상 accountId. null이면 닫혀 있음(AccountDetailModal). */
   accountDetailId: number | null
 
-  // 계좌 공유(가족·커플 함께 보기). 계약은 services/share, 표기 규칙은 data/shareView.ts.
-  /** '함께 보는 사람'(ShareMembersModal) 대상 — 내가 소유한 계좌 id. null이면 닫혀 있음. */
-  shareMembersAccountId: number | null
-  /** ShareMembersModal을 계좌 상세에서 열었으면 'accountDetail' — 뒤로 가기가 그 계좌 상세를 다시 연다.
-   * 설정 화면에서 열었으면 null(닫으면 설정 모달이 그대로 남아 있다). */
-  shareMembersReturnTo: 'accountDetail' | null
-  /** 공유받은 계좌 상세(SharedAccountDetailModal) 대상 — 소유자의 계좌 id. null이면 닫혀 있음. */
-  sharedAccountDetailId: number | null
-  /** 초대 확인 창(ShareInviteConfirmModal) 대상 shareId. 알림 카드·설정의 [확인하기]가 연다. */
-  shareInviteConfirmId: number | null
-  /** 공유 계좌 상세에서 [수입·지출 기록]으로 가계부 입력 모달을 열었을 때, 입력 모달을 닫으면 되돌아갈
-   * 공유 계좌 id. 두 모달이 같은 층에 겹치지 않도록 상세를 닫고 열기 때문에 필요하다. */
-  entryReturnSharedAccountId: number | null
+  // 가족·커플 공유(v17). 계약은 services/share, 표기 규칙은 data/shareView.ts.
+  /** 상단 '개인 | {공유 화면 이름}'에서 고른 범위. 연결이 없으면 무시되고 '개인'으로 보인다 — 실제 범위는
+   * utils/viewScope.ts의 useViewScope()로만 읽는다. 이 기기 localStorage(monit.viewScope)에 기억한다. */
+  viewScope: ViewScope
+  /** 연결 전 상단 '공유' 탭을 눌렀을 때 뜨는 안내 팝오버. */
+  scopeHintOpen: boolean
+  /** 설정 › 가족 · 커플 공유(openModal 'familyShare') 안의 단계. 닫으면 'home'으로 되돌린다. */
+  shareFlowStep: ShareFlowStep
+  /** 공유할 계좌 선택 창이 처음 설정(연결 직후)인지, 홈의 '공유 계좌 관리'인지. */
+  sharePickMode: 'onboard' | 'manage'
+  /** 'accept' 단계를 이메일 초대로 열었을 때 그 초대 id(알림 · 공유 홈의 받은 초대). 코드로 들어오면 null */
+  shareInvitationId: number | null
+  /** '우리집'에서 연 상대 계좌의 읽기 전용 상세(PartnerAccountDetailModal). null이면 닫혀 있음. */
+  partnerAccountDetailId: number | null
   reportOpen: boolean
   /** 리포트 오버레이가 보고 있는 정산월. null이면 '현재 정산월'(서버가 결정 — 열 때마다 null로 리셋). */
   reportPeriod: YearMonth | null
@@ -155,8 +186,6 @@ export interface AppState {
   // trade edit (Stocks 화면 — 매매 내역 수정, GET /trades에 단건 조회가 없어 목록 캐시에서 id로 찾는다)
   /** 수정 대상 tradeId(서버 id). null이면 매매 수정 모달이 닫혀 있음. */
   editingTradeId: number | null
-  /** 종목 정보(이름·섹터) 수정 모달 대상 — StockEditModal. */
-  editingStockId: number | null
 
   // exchange history (Stocks 화면 — 환전 내역 목록/수정)
   /** 환전 내역 모달 안에서 수정 대상 exchangeId. null이면 목록 뷰. */
@@ -215,6 +244,8 @@ export interface AppState {
   entryDescription: string
   /** 메모(선택 입력, CreateTransactionReq.memo). 빈 문자열이면 미입력 — 제출 시 키 자체를 뺀다. */
   entryMemo: string
+  /** 누구의 수입·지출인지(가족·커플 공유 v17). 연결 중 · 수입/지출일 때만 칩이 보이고 그 밖엔 SELF로 저장된다. */
+  entryOwnerTag: OwnerTag
   ledgerPage: number
   entryDateOverride: string | null
   /**
@@ -245,6 +276,8 @@ export interface AppState {
    * 전체 기간에서 찾는다 — "지난번에 그거 언제였지"를 달을 넘겨가며 찾지 않아도 되게 하기 위함이다.
    */
   ledgerSearch: string
+  /** '우리집' 내역의 누구 몫 필터(전체 · 나 · 상대 · 공동). '개인'에서는 쓰지 않는다. */
+  ledgerWho: 'all' | 'me' | 'pt' | 'jt'
   /**
    * 가계부 거래 입력 모달에서 저장하지 않고 닫았을 때 보관해 두는 초안(사용자 요청).
    * 배경 클릭으로도 모달이 닫히게 되면서(primitives/Modal의 handleScrimPointerDown) 실수로 닫아도
@@ -260,6 +293,28 @@ export interface AppState {
    */
   entryDraftRestored: boolean
   // monthStartDay(정산월 시작일)는 서버 사용자 설정에 있다 — services/user의 useGetUserSettings 참고
+
+  // 월급 나누기(openModal 'salarySplit', 가계부 빠른 입력 줄). 계산은 data/salarySplitView.ts, 열고 닫기는
+  // state/selectors/salarySplit.ts. 창을 닫으면 아래 값을 처음으로 되돌린다(적던 값은 버린다 — 기억은 서버에
+  // 보낼 때만 바뀐다). [계좌 추가]로 다녀오는 동안에는 openModal만 바뀌어 그대로 남는다.
+  salarySplitView: 'form' | 'done'
+  /** 서버 기억으로 폼을 채웠는지 — 기억 응답이 늦게 와도 이미 고친 값을 덮지 않게 한 번만 채운다. */
+  salarySplitFilled: boolean
+  salarySplitSourceId: number | null
+  /** '수입으로 적기' — 켜면 월급이 월급통장에 수입으로 함께 적힌다 */
+  salarySplitIncomeOn: boolean
+  /** 수입 소분류. null이면 기본값(월급 › 월급, 없으면 첫 수입 소분류)을 보여 주고 보낸다 */
+  salarySplitIncomeSubcategoryId: number | null
+  /** 정수 원화 월급 */
+  salarySplitSalary: number
+  salarySplitRows: SalarySplitRow[]
+  /** 태그(▾)로 펼친 선택 줄 — 'income'(월급 줄) 또는 받는 통장 accountId */
+  salarySplitMenu: 'income' | number | null
+  /** 방금 목록에서 빠진 줄 — ✕로 뺀 줄(되돌리기 가능) 또는 월급통장을 바꿔서 빠진 줄(안내만) */
+  salarySplitRemoved: { row: SalarySplitRow; index: number; name: string; reason: 'remove' | 'source' } | null
+  /** 보내기가 해지·삭제된 통장 때문에 실패했을 때 그 통장들(이름은 보낼 때의 목록에서 남긴다) */
+  salarySplitErrorAccounts: { id: number; name: string }[]
+  salarySplitResult: SalarySplitResult | null
 
   // date-picker widget state
   datePickerPicked: Record<string, unknown>
